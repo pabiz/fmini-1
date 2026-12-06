@@ -175,6 +175,17 @@ static void midi_note_event(uint32_t ch, uint32_t note, uint32_t vel)
     }
 }
 
+/* channel ch's CC64 is up (CC64 < 64, CC121, a channel no longer heard): the keys' notes it held (seq.c sus_midi) let
+ * go once no other channel's CC64 and not the pedal jack hold them */
+static void midi_sus_up(uint32_t ch)
+{
+    if (!(sus_midi & (1u << ch)))
+        return;
+    sus_midi &= (uint16_t)~(1u << ch);
+    if (!sus_midi && !sus_down)
+        sus_release();
+}
+
 static void midi_pedal_up(uint32_t ch)
 {
     uint32_t note;
@@ -182,6 +193,7 @@ static void midi_pedal_up(uint32_t ch)
     for (note = 0; note < 128u; note++)
         if (midi_notes[ch][note] & MIDI_PEDAL_NOTE)
             midi_release(ch, note);
+    midi_sus_up(ch);
 }
 
 /* Preset/project panic and CC120 must discard ownership so a later pedal-up
@@ -367,9 +379,10 @@ static void midi_control(uint32_t ch, uint32_t cc, uint32_t value)
         midi_pedal_up(ch);
         break;
     case 64:
-        if (value >= 64u)
+        if (value >= 64u) {
             c->pedal = 1;
-        else
+            sus_midi |= (uint16_t)(1u << ch);       /* the keys' notes too (seq.c key_off) */
+        } else
             midi_pedal_up(ch);
         break;
     case 0: break;                                 /* bank MSB: ignored (always 0); the bank is CC32 alone */
@@ -411,6 +424,7 @@ static void __attribute__((noinline)) midi_route_block(void)
             if (midi_notes[ch][note])
                 midi_release(ch, note);
         c->pedal = c->wheel = 0;
+        midi_sus_up(ch);
         c->bend = 0;
         c->rpn_msb = c->rpn_lsb = 127;
     }

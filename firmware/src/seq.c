@@ -733,10 +733,12 @@ static uint32_t key_vel(uint32_t k)
 #endif
 
 /* SUSTAIN PEDAL (SMK-37, the foot switch on the pedal jack; GLOBAL > PEDAL POLARITY): while it is down, a key's note-offs
- * (the track's and MIDI OUT's) wait; they happen when it comes up. Only the physical pedal: the MIDI sustain (CC64) is
- * midi_control's. sus_rev: 0 NORMAL (normally open: pressed when the input reads low), 1 REVERSE (normally closed). */
+ * (the track's and MIDI OUT's) wait; they happen when it comes up. The MIDI sustain (CC64) holds the MIDI notes
+ * (midi_control.c) and, on every board, the keys' notes too (sus_midi): the keys' notes let go when the pedal and every
+ * channel's CC64 are up. sus_rev: 0 NORMAL (normally open: pressed when the input reads low), 1 REVERSE (normally closed). */
 uint8_t sus_rev;
 static uint8_t sus_down;
+static uint16_t sus_midi;                           /* the MIDI channels whose CC64 is down (midi_control.c), a bit each */
 static uint8_t sus_pend[NTRK][16];                  /* the notes whose key is up while the pedal is down: a bit per note */
 static void sus_set(uint32_t i, uint32_t x) { sus_pend[i][x >> 3] |= (uint8_t)(1u << (x & 7u)); }
 static void sus_clr(uint32_t i, uint32_t x) { sus_pend[i][x >> 3] &= (uint8_t)~(1u << (x & 7u)); }
@@ -763,7 +765,8 @@ static void sus_poll(void)
             sus_down = 1;
     } else if (sus_rev ? raw < 300u : raw > 700u) {
         sus_down = 0;
-        sus_release();
+        if (!sus_midi)                              /* a channel's CC64 still holds them */
+            sus_release();
     }
 #endif
 }
@@ -809,7 +812,7 @@ static void key_off(uint32_t k, track_t *t)
         uint32_t x = kb_chord[k][i];
         if (midi_local_held(t, x))
             continue;
-        if (sus_down) {                             /* the pedal holds it: released when the pedal comes up */
+        if (sus_down || sus_midi) {                 /* the pedal or a CC64 holds it: released when they are up */
             sus_set(trk_index(t), x);
             continue;
         }
