@@ -10,7 +10,7 @@ static void midi_test_reset(void)
 {
     ui_power_on();
     memset(midi_ch, 0, sizeof midi_ch); memset(midi_notes, 0, sizeof midi_notes);
-    memset(midi_owners, 0, sizeof midi_owners); memset(midi_bend_q8, 0, sizeof midi_bend_q8);
+    memset(midi_owners, 0, sizeof midi_owners); sus_midi = 0; memset(sus_pend, 0, sizeof sus_pend); memset(midi_bend_q8, 0, sizeof midi_bend_q8);
     memset(midi_bend_target, 0, sizeof midi_bend_target); memset(&midi_clock, 0, sizeof midi_clock);
     memset(&um, 0, sizeof um); memset(midi_in_source, 0, sizeof midi_in_source);
     mi_r = mi_w = 0; midi_in_overflow = 0; midi_beat_samples = 0;
@@ -70,6 +70,24 @@ static int sustain_test(void)
     bad += check("drum note-offs do not accumulate pedal-held owners", !midi_notes[3][36] && !midi_owners[3]);
     queued(0x90, 67, 100, 1); queued(0xB0, 64, 127, 1); queued(0x80, 67, 0, 1); queued(0xB0, 120, 0, 1);
     bad += check("All Sound Off ignores pedal and discards all track ownership", !midi_notes[0][67] && !midi_owners[0] && !t->nheld && !gate_note(t, 67));
+    queued(0xB0, 64, 0, 1);
+    /* the FM-1's own keys: CC64 holds their notes too, until every channel's CC64 is up */
+    fm1_in.notes = 1u; events_block(CTL); uint32_t kn = kb_note[0];
+    queued(0xB0, 64, 127, 1); queued(0xB1, 64, 127, 1);
+    fm1_in.notes = 0; events_block(CTL);
+    bad += check("CC64 holds the note of a key let go", gate_note(t, kn));
+    queued(0xB0, 64, 0, 1);
+    bad += check("one channel's CC64 up: another channel's still holds the key's note", gate_note(t, kn));
+    queued(0xB1, 64, 0, 1);
+    bad += check("every CC64 up: the key's note lets go", !gate_note(t, kn));
+    fm1_in.notes = 1u; events_block(CTL);
+    queued(0xB0, 64, 127, 1); queued(0xB0, 64, 0, 1);
+    bad += check("a key still down keeps sounding when CC64 comes up", gate_note(t, kn));
+    fm1_in.notes = 0; events_block(CTL);
+    bad += check("... and lets go with the key", !gate_note(t, kn));
+    fm1_in.notes = 1u; events_block(CTL); queued(0xB0, 64, 127, 1);
+    fm1_in.notes = 0; events_block(CTL); queued(0xB0, 121, 0, 1);
+    bad += check("Reset Controllers lets go of a held key's note", !gate_note(t, kn) && !sus_midi);
     return bad;
 }
 static int ownership_test(void)
