@@ -1235,18 +1235,57 @@ static void fa_cfg_save(void)
     settings_save();                                      /* (deferred while anything plays) */
 }
 /* LAST PRESET (pabiz/fmini-1): the slot track 1 plays, kept in the settings record (bytes 25 / 26 after the CCs: a mark,
- * then the slot), so power-on starts with it when no autosave was restored (fa_init). Written once the slot has stayed the
- * same for FA_LS_MS with no key down, no voice sounding and the transport stopped: browsing with PRESETS writes nothing,
- * and the settings write (its erase stops the audio ~40 ms) never falls into what is heard. The autosave (project.c)
- * keeps the edits too, but only after 10 s of quiet and a minute after its last write; this keeps the slot alone */
+ * then the slot), so power-on starts with it (fa_init; over an autosave of another slot too). Written once the slot has
+ * stayed the same for FA_LS_MS with no key down, no voice of track 1 sounding and nothing the track plays by itself (its
+ * sequence while the transport runs, the arp): browsing with PRESETS writes nothing, and the write (its erase stops the
+ * audio ~40 ms) falls into silence. Unlike settings_poll it does not wait for the transport to stop: an external clock's
+ * Start keeps it running for as long as the master plays, with nothing of this track sounding. The screen says
+ * PRESET nnn KEPT (or PRESET NOT KEPT). The autosave (project.c) keeps the edits, after 10 s of quiet with the
+ * transport stopped; the slot alone is kept here */
 #define FA_LS_MS 3000u
 #define FA_LS_MARK 0x5Au
 static int16_t fa_ls_saved = -1, fa_ls_seen = -1;        /* the slot written (or found at power-on), the slot seen last */
 static uint32_t fa_ls_t;                                  /* when fa_ls_seen changed */
+static int fa_ls_valid(void)                              /* a slot is kept */
+{
+    return *fa_cfg_byte(25u + FA_NCC) == FA_LS_MARK && *fa_cfg_byte(26u + FA_NCC) < FMINI_NSLOT;
+}
 static uint32_t fa_ls_read(void)                          /* the slot to start with: the one kept, else 0 */
 {
-    uint32_t k = *fa_cfg_byte(26u + FA_NCC);
-    return *fa_cfg_byte(25u + FA_NCC) == FA_LS_MARK && k < FMINI_NSLOT ? k : 0u;
+    return fa_ls_valid() ? *fa_cfg_byte(26u + FA_NCC) : 0u;
+}
+/* the settings record to flash now (settings_poll's write, without its wait for the transport to stop): 0 written */
+static int fa_ls_flush(void)
+{
+#if FELUCCA_FLASH
+    persist_t p;
+    if (!flash_ok)
+        return -1;
+    p = persist_saved;
+    settings_export(&p);
+    if (!memcmp(&p, &persist_saved, sizeof p)) {
+        persist_pending = 0;
+        return 0;
+    }
+    if (st_save(OBJ_SETTINGS, &p, sizeof p) != 0)
+        return -1;
+    persist_saved = p;
+    persist_pending = 0;
+    return 0;
+#else
+    return -1;
+#endif
+}
+static int fa_ls_plays(const track_t *t)                  /* the track plays by itself: its sequence or its arp */
+{
+    uint32_t i, len = (uint32_t)clamp(t->p[P_SLEN], 1, NSTEP);
+    if (t->nheld || t->arp_note || seq_counting())
+        return 1;
+    if (song.playing)
+        for (i = 0; i < len; i++)
+            if (t->step[i].n || t->step[i].hit)
+                return 1;
+    return 0;
 }
 static void fa_ls_poll(void)
 {
@@ -1260,7 +1299,7 @@ static void fa_ls_poll(void)
         fa_ls_t = fm1_ms;
         return;
     }
-    if (fm1_ms - fa_ls_t < FA_LS_MS || fm1_in.notes || transport_busy())
+    if (fm1_ms - fa_ls_t < FA_LS_MS || fm1_in.notes || fm1_in.buttons || fa_ls_plays(t))
         return;
     for (i = 0; i < NVOICE; i++)
         if (t->v[i].active)
@@ -1269,7 +1308,15 @@ static void fa_ls_poll(void)
     *fa_cfg_byte(25u + FA_NCC) = FA_LS_MARK;
     *fa_cfg_byte(26u + FA_NCC) = (uint8_t)k;
     fa_cfg_dirty = 1;
-    fa_cfg_save();
+    fa_cfg_save();                                        /* (the record's bytes; settings_poll would wait for a stop) */
+    if (fa_ls_flush() == 0) {
+        fa_say("PRESET ", (uint32_t)k);
+        str_cpy(fa_msg + str_len(fa_msg), " KEPT", 6);
+    } else {
+        str_cpy(fa_msg, "PRESET NOT KEPT", 16);
+        fa_msg_until = fm1_ms + 1500u;
+        persist_pending = 1;                              /* (settings_poll tries again at the next stop) */
+    }
 }
 static void fa_gl_close(void)
 {
@@ -3262,7 +3309,9 @@ static void fa_init(void)
     uint32_t i;
     for (i = 0; i < NTRK; i++) {
         track_t *t = &trk[i];
-        if (t->eng_req != ENGI_FMINI || i) {              /* track 1 keeps its autosaved sound; the rest start fresh and muted */
+        /* track 1 keeps its autosaved sound, unless the last preset kept (pabiz/fmini-1) is another slot: an autosave
+         * waits for 10 s of quiet with the transport stopped and can be much older; the rest start fresh and muted */
+        if (t->eng_req != ENGI_FMINI || i || (fa_ls_valid() && t->p[P_E7] != (int16_t)fa_ls_read())) {
             uint32_t s0 = i ? 0u : fa_ls_read();          /* (pabiz/fmini-1) track 1: the last preset played, else 0 */
             set_engine_of(t, ENGI_FMINI);
             apply_preset_to(t, s0);
