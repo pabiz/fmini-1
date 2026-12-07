@@ -956,11 +956,32 @@ static void fa_seq_note(track_t *t, uint32_t note)
 /* SELECT while REC is armed (1.22.0, the owner's): right, a rest (the slot left empty, the take goes on; it counts in the
  * length, so trailing rests are a pause before the loop comes round); left, back one slot, which goes empty (a note or a
  * rest taken back). A rest also starts a take (the old one goes, as a first note does); back before anything is played
- * does nothing (the old take stays). s detents, either way */
+ * does nothing (the old take stays). s detents, either way.
+ * A LONGER NOTE (pabiz/fmini-1): right with a key held, after a note (or its TIEs), is a TIE: the note goes on through
+ * that slot (seq.c seq_step holds the notes into a TIE step), one slot a detent. Back takes a TIE back as any slot */
+static int fa_seq_can_tie(const track_t *t)
+{
+    const step_t *p;
+    if (!fm1_in.notes || fa_sq_fresh || !fa_sq_cur || fa_sq_cur >= NSTEP)
+        return 0;
+    p = &t->step[fa_sq_cur - 1u];
+    return p->time == ST_TIE || (p->time == ST_NOTE && p->n);
+}
 static void fa_seq_rest(int32_t s)
 {
     track_t *t = &trk[0];
     if (!fa_sq_rec || !s)
+        return;
+    for (; s > 0 && fa_sq_rec && fa_seq_can_tie(t); s--) {
+        step_t *st = &t->step[fa_sq_cur];
+        memset(st, 0, sizeof *st);
+        st->time = ST_TIE;
+        fa_sq_cur++;
+        t->p[P_SLEN] = fa_sq_cur;
+        if (fa_sq_cur >= NSTEP)
+            fa_sq_rec = 0;                                /* 64 slots: the take is done */
+    }
+    if (!s || !fa_sq_rec)
         return;
     if (fa_sq_fresh) {
         uint32_t i;
@@ -1009,17 +1030,22 @@ static void fa_seq_dialog(void)
             c = FA_OR;
         else if (i < len && t->step[i].n)
             c = FA_RED;                                   /* recorded */
+        else if (i < len && t->step[i].time == ST_TIE)
+            c = FA_RGB(0x9C, 0x2E, 0x24);                 /* a LONGER NOTE's slot (a TIE): the note goes on */
         else if (fa_sq_rec && i == fa_sq_cur && fa_sq_blink())
             c = FA_CR;                                    /* the next slot of the take */
         else if (i < len && (notes || fa_sq_cur))
             c = FA_RGB(0x5A, 0x22, 0x1C);                 /* a rest of the take (SELECT, 1.22.0): a dark red */
         cv_rrect(x, y, SQ_SIZE, SQ_SIZE, 4, c, bg);
+        if (i < len && i % 8u && t->step[i].time == ST_TIE)   /* a TIE joins the slot before it in its row */
+            cv_rect(x - (SQ_PITCH - SQ_SIZE), y + SQ_SIZE / 2 - 2, SQ_PITCH - SQ_SIZE, 4, FA_RGB(0x9C, 0x2E, 0x24));
     }
     str_cpy(b, fa_sq_rec ? "REC" : song.playing ? "PLAY" : "STOP", 5);
     fa_ltext(20, 200, &AF_M, b, fa_sq_rec ? FA_RED : song.playing ? FA_OR : FA_MU);
     fmt_int(b, song.g[G_BPM]);
     fa_rtext(220, 200, &AF_M, b, FA_CR);
-    fa_ctext(120, 214, &AF_X, fa_sq_rec ? FA_SEL ": REST / BACK" : "HOLD REC TO CLEAR", FA_MU);
+    fa_ctext(120, 214, &AF_X, !fa_sq_rec ? "HOLD REC TO CLEAR" : fa_seq_can_tie(t) ? FA_SEL ": LONGER / BACK"
+                                                                                     : FA_SEL ": REST / BACK", FA_MU);
     fa_ctext(120, 225, &AF_X, "REC  PLAY  " FA_ALG "=TEMPO  SEQ=CLOSE", FA_MU);
     if (fa_sq_title_on()) {                               /* SEQ just opened: the word, for 0.5 s */
         cv_rect(60, 96, 120, 26, FA_OR);
