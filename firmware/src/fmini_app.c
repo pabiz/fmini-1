@@ -1234,6 +1234,43 @@ static void fa_cfg_save(void)
     }
     settings_save();                                      /* (deferred while anything plays) */
 }
+/* LAST PRESET (pabiz/fmini-1): the slot track 1 plays, kept in the settings record (bytes 25 / 26 after the CCs: a mark,
+ * then the slot), so power-on starts with it when no autosave was restored (fa_init). Written once the slot has stayed the
+ * same for FA_LS_MS with no key down, no voice sounding and the transport stopped: browsing with PRESETS writes nothing,
+ * and the settings write (its erase stops the audio ~40 ms) never falls into what is heard. The autosave (project.c)
+ * keeps the edits too, but only after 10 s of quiet and a minute after its last write; this keeps the slot alone */
+#define FA_LS_MS 3000u
+#define FA_LS_MARK 0x5Au
+static int16_t fa_ls_saved = -1, fa_ls_seen = -1;        /* the slot written (or found at power-on), the slot seen last */
+static uint32_t fa_ls_t;                                  /* when fa_ls_seen changed */
+static uint32_t fa_ls_read(void)                          /* the slot to start with: the one kept, else 0 */
+{
+    uint32_t k = *fa_cfg_byte(26u + FA_NCC);
+    return *fa_cfg_byte(25u + FA_NCC) == FA_LS_MARK && k < FMINI_NSLOT ? k : 0u;
+}
+static void fa_ls_poll(void)
+{
+    const track_t *t = &trk[0];
+    int32_t k = t->p[P_E7];
+    uint32_t i;
+    if (k < 0 || k >= (int32_t)FMINI_NSLOT || k == fa_ls_saved)
+        return;
+    if (k != fa_ls_seen) {
+        fa_ls_seen = (int16_t)k;
+        fa_ls_t = fm1_ms;
+        return;
+    }
+    if (fm1_ms - fa_ls_t < FA_LS_MS || fm1_in.notes || transport_busy())
+        return;
+    for (i = 0; i < NVOICE; i++)
+        if (t->v[i].active)
+            return;
+    fa_ls_saved = (int16_t)k;
+    *fa_cfg_byte(25u + FA_NCC) = FA_LS_MARK;
+    *fa_cfg_byte(26u + FA_NCC) = (uint8_t)k;
+    fa_cfg_dirty = 1;
+    fa_cfg_save();
+}
 static void fa_gl_close(void)
 {
     fa_gl = 0;
@@ -2863,6 +2900,7 @@ static void fa_input(void)
     midi_take();                                            /* MIDI IN notes */
     midi_pc_poll();                                         /* Program Change: a patch */
     fmini_poll();                                            /* SLOT turned: its patch */
+    fa_ls_poll();                                           /* (pabiz/fmini-1) the last preset, for power-on */
     settings_later_poll();
     if (TSEL->eng_req != ENGI_FMINI) {                       /* an old autosave: the instrument is FMINI */
         set_engine_of(TSEL, ENGI_FMINI);
@@ -3225,14 +3263,17 @@ static void fa_init(void)
     for (i = 0; i < NTRK; i++) {
         track_t *t = &trk[i];
         if (t->eng_req != ENGI_FMINI || i) {              /* track 1 keeps its autosaved sound; the rest start fresh and muted */
+            uint32_t s0 = i ? 0u : fa_ls_read();          /* (pabiz/fmini-1) track 1: the last preset played, else 0 */
             set_engine_of(t, ENGI_FMINI);
-            apply_preset_to(t, 0);
+            apply_preset_to(t, s0);
             t->eng_req = ENGI_FMINI;
             t->engine = t->eng_req;
-            fmini_load_slot(i, 0);
+            fmini_load_slot(i, s0);
             fmini_adopt(i);
-            if (!i)
-                fa_factory_extras(t, 0);                 /* the first patch's arpeggiator, LFO, FX settings and octave */
+            if (!i) {
+                t->p[P_E7] = (int16_t)s0;
+                fa_factory_extras(t, s0);                /* the patch's arpeggiator, LFO, FX settings and octave */
+            }
         }
         else if (t->p[P_E7] >= 0 && t->p[P_E7] < (int32_t)FMINI_NSLOT) {
             fmini_x_t x;                                   /* the autosaved slot (the octave is not autosaved): its own octave, as a PRESETS turn gives */
@@ -3243,6 +3284,7 @@ static void fa_init(void)
     }
     song.sel = 0;
     fa_cfg_load();
+    fa_ls_saved = fa_ls_seen = trk[0].p[P_E7];            /* (what plays now is what is kept: no write until it changes) */
     ui_idle |= 1u;                                           /* the idle light show (ui_input.c idle_leds): on, after a minute with no input */
     fa_primed = 0;
     fa_last_sl = -2;
