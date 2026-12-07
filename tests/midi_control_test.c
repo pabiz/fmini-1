@@ -147,7 +147,9 @@ static int clock_test(uint32_t source)
     clock_packet(source, 0xFB, 150);
     bad += check("external Continue resumes the existing step position", song.playing && trk[0].seq_idx == idx && trk[0].seq_pos == pos);
     clock_packet(source, 0xF8, 151); fm1_ms = 672; events_block(CTL);
-    bad += check("lost clock times out and releases transport notes", !song.playing && !trk[0].seq_n);
+    bad += check("lost clock: the sequence plays on at the internal tempo", song.playing && midi_clock.internal && !midi_beat_samples);
+    { uint16_t i0 = trk[0].seq_idx; for (uint32_t i = 0; i < 200; i++) { fm1_ms = 672 + i; events_block(CTL); }
+      bad += check("... and its steps advance with no clock", trk[0].seq_idx != i0); }
     clock_packet(source, 0xFA, 700); clock_to(source, 700, 7);
     bad += check("Start after timeout restarts cleanly at the master's phase", song.playing && trk[0].seq_idx == 1u);
     /* Original base values remain after MIDI Stop even while motion sounds. */
@@ -173,8 +175,14 @@ static int clock_arp_and_boundaries(void)
     clock_setup(1); clock_packet(1, 0xFA, 0xFFFFFFF0u); clock_packet(1, 0xF8, 0xFFFFFFF0u);
     clock_packet(1, 0xF8, 5u); fm1_ms = 10; events_block(CTL);
     bad += check("external clock timestamps survive uint32 millisecond wrap", song.playing && midi_clock.last_ms == 5u);
-    clock_setup(1); transport_req = 1; events_block(CTL); fm1_ms = 501; events_block(CTL);
-    bad += check("local PLAY waiting for missing external clock also times out", !song.playing);
+    clock_setup(1); transport_req = 1; events_block(CTL);
+    bad += check("local PLAY with no external clock plays at once on the internal tempo", song.playing && midi_clock.internal);
+    { uint16_t i0 = trk[0].seq_idx; for (uint32_t i = 0; i < 400; i++) { fm1_ms += 1; events_block(CTL); }
+      bad += check("... its steps advance", trk[0].seq_idx != i0); }
+    clock_to(1, fm1_ms, 2);
+    bad += check("a clock that comes in takes over from the internal tempo", song.playing && !midi_clock.internal);
+    clock_setup(1); clock_to(1, 2000, 3); fm1_ms = 2100; transport_req = 1; events_block(CTL);
+    bad += check("local PLAY with a live clock follows it", song.playing && !midi_clock.internal);
     return bad;
 }
 /* ARP HOLD latched on an external clock: a Stop, a lost clock or a tap while stopped must not leave the arp note
@@ -209,7 +217,7 @@ static int arp_ext_stop_test(void)
     for (i = 1; i < 40 && !trk[0].arp_note; i++) clock_packet(1, 0xF8, ms + i * 21u);
     bad += check("Continue plays the latched chord again", trk[0].arp_note != 0);
     arp_latch(1); arp_ext_run(10); idle_ms(2000);
-    bad += check("a lost external clock stops the transport and ends the ARP note", !song.playing && !trk[0].arp_note && !gate_note(&trk[0], 72));
+    bad += check("a lost external clock: the transport plays on at the internal tempo", song.playing && midi_clock.internal);
     arp_latch(1); queued(0x90, 64, 100, 1); queued(0x80, 64, 0, 1);
     bad += check("a tap while the external transport is stopped sounds", trk[0].arp_note == 64);
     idle_ms(2000);
