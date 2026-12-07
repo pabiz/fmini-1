@@ -1512,8 +1512,16 @@ static void events_block(uint32_t n)
     if (cin_left && !clock_mode)
         cin_block(n);
     if (transport_req == 1u) {
-        if (clock_mode)
+        if (clock_mode) {
+            /* (pabiz/fmini-1) PLAY with no pulse on the selected input in the last 0.5 s: at once on the internal
+             * tempo (TEMPO), as with CLOCK OFF; a clock that comes in takes over (midi_clock_pulse) */
+            uint32_t live = midi_clock.seen && fm1_ms - midi_clock.last_ms <= 500u;
             midi_clock_transport(0xFAu, fm1_ms);
+            if (!live) {
+                midi_clock.internal = 1;
+                midi_beat_samples = 0;
+            }
+        }
         else if (cin_left)
             ;                                       /* counting in already (the UI's PLAY stops it: seq_counting) */
         else if (cin_bars && song.rec && !song.playing && !chain.armed)
@@ -1601,9 +1609,15 @@ static void events_block(uint32_t n)
         seq_n = 0;
         if (song.playing) {
             uint32_t last = midi_clock.have_pulse ? midi_clock.last_ms : midi_clock.start_ms;
-            if (fm1_ms - last > 500u) {
-                seq_stop();                         /* cable loss must not leave a running held note */
-                midi_clock.tempo_valid = 0;
+            if (midi_clock.internal)
+                seq_n = n;                          /* on the internal tempo (no clock at PLAY, or it went quiet) */
+            else if (fm1_ms - last > 500u) {
+                /* (pabiz/fmini-1) the clock went quiet: play on at the tempo it had (G_BPM follows it), not stop;
+                 * a clock that comes back, or a Start, takes over again */
+                midi_clock.internal = 1;
+                midi_clock.have_pulse = midi_clock.tempo_valid = 0;
+                midi_beat_samples = 0;
+                seq_n = n;
             } else
                 seq_n = midi_clock_advance(fm1_ms);
         }

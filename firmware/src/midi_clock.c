@@ -6,6 +6,9 @@ static struct {
     uint32_t pos, rendered, last_ms, start_ms, rem, interval_ms;
     uint32_t pulse_samples, interp_q8, tempo_ms;
     uint8_t mode, have_pulse, tempo_valid, tempo_n;
+    uint8_t seen;                                   /* a pulse has come in on the selected input (last_ms is its time) */
+    uint8_t internal;                               /* (pabiz/fmini-1) playing on the internal tempo: no clock at PLAY, or
+                                                     * it went quiet; the next pulse takes over (midi_clock_pulse) */
     uint16_t q_ms[16];                              /* the last quarter beats (6 clocks each), ms, oldest at q_head - q_n */
     uint32_t q_sum;
     uint8_t q_n, q_head, q_odd;                     /* q_odd: an off quarter waiting (1 longer, 2 shorter than the mean) */
@@ -58,6 +61,7 @@ static uint32_t midi_tempo_fit(uint32_t *den2)
 
 static __attribute__((noinline)) void midi_clock_transport(uint32_t status, uint32_t ms)
 {
+    midi_clock.internal = 0;                       /* (a local PLAY without a clock sets it again: events_block) */
     if (status == 0xFAu) {                         /* Start: step zero */
         midi_clock.pos = midi_clock.rendered = midi_clock.rem = 0;
         midi_clock.have_pulse = midi_clock.tempo_valid = 0;
@@ -81,6 +85,14 @@ static __attribute__((noinline)) void midi_clock_transport(uint32_t status, uint
 static __attribute__((noinline)) void midi_clock_pulse(uint32_t ms)
 {
     uint32_t q;
+    midi_clock.seen = 1;
+    if (midi_clock.internal) {                     /* a clock again while playing on TEMPO: it leads from here, from the
+                                                    * step position the internal tempo reached (a Start aligns the bar) */
+        midi_clock.internal = 0;
+        midi_clock.pos = midi_clock.rendered;
+        midi_clock.rem = 0;
+        midi_clock.have_pulse = midi_clock.tempo_valid = 0;
+    }
     if (!midi_clock.tempo_valid) {
         midi_clock.tempo_valid = 1;
         midi_clock.tempo_ms = ms;
