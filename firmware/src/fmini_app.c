@@ -1315,7 +1315,9 @@ static void fa_ls_poll(void)
     } else {
         str_cpy(fa_msg, "PRESET NOT KEPT", 16);
         fa_msg_until = fm1_ms + 1500u;
+#if FELUCCA_FLASH
         persist_pending = 1;                              /* (settings_poll tries again at the next stop) */
+#endif
     }
 }
 static void fa_gl_close(void)
@@ -1627,7 +1629,10 @@ static void fa_fr_dialog(void)
     cv_rect(10, 46, 220, 148, FA_OR);
     cv_rect(12, 48, 216, 144, bgd);
     fa_pc_text(120, 56, &AF_L, "FACTORY RESET", FA_RED, bgd);
-    fa_pc_text(120, 98, &AF_S, "ALL PRESETS AND GLOBAL SETTINGS", FA_CR, bgd);
+    fa_pc_text(120, 92, &AF_S, "ALL PRESETS, SETTINGS AND DATA", FA_CR, bgd);
+#if FELUCCA_FLASH
+    fa_pc_text(120, 108, &AF_S, "THEN THE FM-1 RESTARTS", FA_MU, bgd);
+#endif
     for (i = 0; i < 2u; i++) {
         uint8_t sel = (i == 1u) == (fa_fr_yes != 0);
         cv_rect(BX[i], 130, 80, 36, sel ? FA_OR : FA_LINE);
@@ -2438,11 +2443,40 @@ static void fa_tap(void)
     }
 }
 
+#if FELUCCA_FLASH
+/* FACTORY RESET, all of it (pabiz/fmini-1 v6): every sector of FMini-1's store erased (settings, the autosave, the
+ * projects, the user presets, their FM6 patches, the FM6 voice bank, the 200 preset slots), then a restart, so FMini-1
+ * starts as on an empty unit. On the FM-1 FMini-1 does not check whose data its store holds (storage.c st_owner_check
+ * is the SMK-37's only), so after other Felucca firmwares a part's PAN, LEVEL, SPREAD, MUTE, INSERT and the SPEAKER EQ
+ * could come from them: none of them has a control here, and the old reset left them as they were */
+static void fa_wipe_store(void)
+{
+    uint32_t o, c;
+    if (!flash_ok)
+        return;
+    panic_req |= 1u;
+    for (o = 0; o < OBJ_COUNT; o++)
+        for (c = 0; c < 2u; c++) {
+            fm1_wdt_feed();
+            st_erase(st_sector(o, c));
+        }
+    fm1_wdt_feed();
+    st_erase(FVB_HOME);
+    fm1_wdt_feed();
+}
+#endif
 /* FACTORY RESET's YES: every saved preset forgotten (fmini_bank.c fb_reset_all), GLOBAL's settings as they come, saved;
- * the sound playing is its slot's factory preset again */
+ * the sound playing is its slot's factory preset again. On the device (pabiz/fmini-1 v6): the whole store erased and a
+ * restart (fa_wipe_store) */
 static void fa_factory_reset(void)
 {
     track_t *t = TSEL;
+#if FELUCCA_FLASH
+    if (flash_ok) {
+        fa_wipe_store();
+        fm1_reboot();
+    }
+#endif
     uint32_t cur = fa_cur_slot();
     int rc = fb_reset_all();
     fa_cfg_defaults();
